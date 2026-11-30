@@ -1,11 +1,28 @@
+server:
+  port: 8084
+
 spring:
   application:
     name: analytics-service
+  # Use optional to prevent hard crashes if config server is down
   config:
-    import: optional:configserver:http://config-service:8888
+    import: optional:configserver:http://localhost:8888
+  # Point to your local Kafka (or Docker mapped port)
   kafka:
     streams:
       application-id: orderflow-analytics
-      bootstrap-servers: kafka:9092
+      bootstrap-servers: localhost:9092
       default-key-serde: org.apache.kafka.common.serialization.Serdes$StringSerde
       default-value-serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+  # THIS IS THE MISSING PIECE: Tell Spring where Keycloak is locally
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8085/realms/orderflow
+          jwk-set-uri: http://localhost:8085/realms/orderflow/protocol/openid-connect/certs
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
