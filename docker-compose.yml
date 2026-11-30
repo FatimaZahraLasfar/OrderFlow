@@ -1,0 +1,257 @@
+version: "3.9"
+
+services:
+  # ==========================================
+  # DATABASES (MySQL)
+  # ==========================================
+  mysql-customer:
+    image: mysql:8.0
+    container_name: mysql-customer
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: customer_db
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_customer_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - orderflow-network
+
+  mysql-inventory:
+    image: mysql:8.0
+    container_name: mysql-inventory
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: inventory_db
+    ports:
+      - "3308:3306"
+    volumes:
+      - mysql_inventory_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - orderflow-network
+
+  mysql-order:
+    image: mysql:8.0
+    container_name: mysql-order
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: order_db
+    ports:
+      - "3309:3306"
+    volumes:
+      - mysql_order_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - orderflow-network
+
+  # ==========================================
+  # INFRASTRUCTURE (Axon, Kafka, Keycloak)
+  # ==========================================
+  axon-server:
+    image: axoniq/axonserver:latest
+    container_name: axon-server
+    ports:
+      - "8024:8024" # Web UI
+      - "8124:8124" # gRPC
+    networks:
+      - orderflow-network
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - orderflow-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - orderflow-network
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.3
+    container_name: keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./infrastructure/keycloak/realm-export.json:/opt/keycloak/data/import/realm.json
+    ports:
+      - "8085:8080"
+    networks:
+      - orderflow-network
+
+  # ==========================================
+  # SPRING CLOUD INFRASTRUCTURE
+  # ==========================================
+  config-service:
+    build: ./backend/config-service
+    container_name: config-service
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./config-repo:/config-repo
+    environment:
+      SPRING_PROFILES_ACTIVE: native
+    networks:
+      - orderflow-network
+
+  discovery-service:
+    build: ./backend/discovery-service
+    container_name: discovery-service
+    ports:
+      - "8761:8761"
+    depends_on:
+      - config-service
+    networks:
+      - orderflow-network
+
+  # ==========================================
+  # BUSINESS MICROSERVICES
+  # ==========================================
+  customer-service:
+    build: ./backend/customer-service
+    container_name: customer-service
+    depends_on:
+      config-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      mysql-customer:
+        condition: service_healthy
+      axon-server:
+        condition: service_started
+      kafka:
+        condition: service_started
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka/
+    networks:
+      - orderflow-network
+
+  inventory-service:
+    build: ./backend/inventory-service
+    container_name: inventory-service
+    depends_on:
+      config-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      mysql-inventory:
+        condition: service_healthy
+      axon-server:
+        condition: service_started
+      kafka:
+        condition: service_started
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka/
+    networks:
+      - orderflow-network
+
+  order-service:
+    build: ./backend/order-service
+    container_name: order-service
+    depends_on:
+      config-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      mysql-order:
+        condition: service_healthy
+      axon-server:
+        condition: service_started
+      kafka:
+        condition: service_started
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka/
+    networks:
+      - orderflow-network
+
+  analytics-service:
+    build: ./backend/analytics-service
+    container_name: analytics-service
+    depends_on:
+      config-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      kafka:
+        condition: service_started
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka/
+    networks:
+      - orderflow-network
+
+  # ==========================================
+  # API GATEWAY
+  # ==========================================
+  gateway-service:
+    build: ./backend/gateway-service
+    container_name: gateway-service
+    ports:
+      - "8080:8080"
+    depends_on:
+      config-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery-service:8761/eureka/
+    networks:
+      - orderflow-network
+
+  # ==========================================
+  # FRONTEND (Angular)
+  # ==========================================
+  frontend:
+    build: ./frontend/orderflow-ui
+    container_name: frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - gateway-service
+    networks:
+      - orderflow-network
+
+networks:
+  orderflow-network:
+    driver: bridge
+
+volumes:
+  mysql_customer_data:
+  mysql_inventory_data:
+  mysql_order_data:
