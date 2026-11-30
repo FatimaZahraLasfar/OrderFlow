@@ -1,0 +1,11 @@
+spring:
+  application:
+    name: analytics-service
+  config:
+    import: optional:configserver:http://config-service:8888
+  kafka:
+    streams:
+      application-id: orderflow-analytics
+      bootstrap-servers: kafka:9092
+      default-key-serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+      default-value-serde: org.apache.kafka.common.serialization.Serdes$StringSerde
